@@ -116,13 +116,17 @@ breakwater vendor releases create prod_abc123 2.4.1 \
 
 - `--notes <text>` or `--notes-file <path>` (`-` for stdin): the release notes.
 - `--image <repository>:<tag>`: an image from one of your repositories, which
-  must already be pushed. The repository is its id or its name; the CLI looks
+  must already be pushed (to your own registry, for a repository connected to
+  it). The repository is its id or its name; the CLI looks
   it up with `GET /api/v1/vendor/repositories` (a name shared by several
   repositories is an error: use the id). Repeatable.
 - `--external-image <reference>`: an image hosted elsewhere, such as
   `postgres:16.4`. Repeatable.
 - `--file <path>[=<name>]`: attach a file, named after the path's last element
   unless you give `=<name>`. Sent base64-encoded in the request. Repeatable.
+- `--wait <duration>`: how long to wait, 30 minutes by default, while Breakwater
+  copies images from your own registry before it publishes. It says what it's
+  waiting for on stderr. `0` fails at once with `image_importing`'s message.
 - `--host <origin>`: another API origin, for testing.
 - `--json`: print the created release as JSON (the API's release object plus
   `url`, the release's page in the vendor portal) instead of a summary line and

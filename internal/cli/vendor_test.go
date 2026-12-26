@@ -22,6 +22,8 @@ type fakeVendorAPI struct {
 	postPath  string
 	createErr string // problem body to answer the create with
 	createSt  int
+	importing int // how many creates to answer image_importing first
+	creates   int
 	createOK  string // body to answer a successful create with (default: a release)
 	repoCalls int
 }
@@ -41,6 +43,13 @@ func newFakeVendorAPI(t *testing.T) *fakeVendorAPI {
 			w.Write([]byte(`{"data":[{"id":"repo_1","name":"api","full_path":"acme/api"},{"id":"repo_2","name":"worker","full_path":"acme/worker"}],"meta":{"total_pages":1}}`))
 		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/releases"):
 			f.postPath = r.URL.Path
+			f.creates++
+			if f.creates <= f.importing {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(409)
+				w.Write([]byte(`{"title":"Images still copying","status":409,"detail":"Copying acme/api:1.0.","code":"image_importing"}`))
+				return
+			}
 			if f.createErr != "" {
 				w.WriteHeader(f.createSt)
 				w.Write([]byte(f.createErr))
@@ -173,6 +182,34 @@ func TestVendorReleaseCreateAPIErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVendorReleaseCreateWaitsForCopies(t *testing.T) {
+	f := newFakeVendorAPI(t)
+	f.importing = 2
+	args := []string{"vendor", "releases", "create", "p", "1", "--host", f.srv.URL, "--notes", "n", "--json"}
+	ios, out, errb := testIO("", vendorEnv)
+	if code := execute(ios, args); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	if f.creates != 3 || f.posted["release"].(map[string]any)["notes"] != "n" {
+		t.Fatalf("%d creates, last %v", f.creates, f.posted)
+	}
+	if errb.String() != "Waiting: Copying acme/api:1.0.\n" || !json.Valid(out.Bytes()) {
+		t.Fatalf("stderr %q, stdout %q", errb, out)
+	}
+
+	for wait, creates := range map[string]int{"0": 1, "1500ms": 2} {
+		f = newFakeVendorAPI(t)
+		f.importing = 99
+		ios, out, errb = testIO("", vendorEnv)
+		if code := execute(ios, append(args[:5:5], "--host", f.srv.URL, "--wait", wait)); code != 1 || out.Len() != 0 {
+			t.Fatalf("--wait %s: exit %d, stdout %q", wait, code, out)
+		}
+		if f.creates != creates || !strings.Contains(errb.String(), "Images still copying: Copying acme/api:1.0.") {
+			t.Fatalf("--wait %s: %d creates, stderr %q", wait, f.creates, errb)
+		}
 	}
 }
 

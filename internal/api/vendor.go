@@ -42,7 +42,13 @@ type ProblemError struct {
 	Detail        string
 	RequiredScope string
 	Errors        []ProblemField
+	RetryAfter    time.Duration // 0 when the answer has no Retry-After in seconds
 }
+
+// CodeImageImporting means Breakwater is still copying the release's images
+// from the vendor's own registry. Nothing was created, and the same request
+// works once it has.
+const CodeImageImporting = "image_importing"
 
 // ProblemField is one validation problem.
 type ProblemField struct {
@@ -121,6 +127,9 @@ func vendorError(resp *http.Response) error {
 		Errors        []ProblemField `json:"errors"`
 	}
 	e := &ProblemError{Status: resp.StatusCode}
+	if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 && secs <= 24*60*60 {
+		e.RetryAfter = time.Duration(secs) * time.Second
+	}
 	if json.Unmarshal(raw, &p) == nil && (p.Title != "" || p.Detail != "") {
 		e.Code, e.Title, e.Detail, e.RequiredScope, e.Errors = p.Code, p.Title, p.Detail, p.RequiredScope, p.Errors
 		return e

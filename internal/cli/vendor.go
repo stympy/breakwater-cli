@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stympy/breakwater-cli/internal/api"
@@ -37,6 +39,7 @@ func newVendorReleasesCreateCommand(g *globals) *cobra.Command {
 		images, externals       []string
 		files                   []string
 		asJSON                  bool
+		wait                    time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "create <product id> <version>",
@@ -45,7 +48,10 @@ func newVendorReleasesCreateCommand(g *globals) *cobra.Command {
 
 The API token (a vapi_ token with the write scope) comes from --token or the
 BREAKWATER_API_TOKEN environment variable. The customer credentials the other
-commands use are never sent.`,
+commands use are never sent.
+
+If an image is in a repository connected to your own registry, Breakwater
+copies it before it publishes. The command waits for that, up to --wait.`,
 		Example: `  breakwater vendor releases create prod_abc 2.4.1 \
     --notes-file CHANGELOG.md \
     --image api:2.4.1 --external-image postgres:16.4 \
@@ -109,7 +115,7 @@ commands use are never sent.`,
 				rel.Images = append(rel.Images, api.ReleaseImage{External: ref})
 			}
 
-			created, err := client.CreateRelease(cmd.Context(), product, rel)
+			created, err := createRelease(cmd.Context(), client, product, rel, wait, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -142,8 +148,36 @@ commands use are never sent.`,
 	f.StringArrayVar(&images, "image", nil, "a repository image, <repository id or name>:<tag> (repeatable)")
 	f.StringArrayVar(&externals, "external-image", nil, "an external image reference, e.g. postgres:16.4 (repeatable)")
 	f.StringArrayVar(&files, "file", nil, "a file to attach, <path>[=<name in the release>] (repeatable; a path containing = that does not exist needs an explicit =<name>)")
+	f.DurationVar(&wait, "wait", 30*time.Minute, "how long to wait while Breakwater copies images from your own registry (0 to fail at once)")
 	f.BoolVar(&asJSON, "json", false, "print the created release as JSON, with its URL as \"url\"")
 	return cmd
+}
+
+// createRelease sends the request again while Breakwater is copying the
+// release's images, until wait is up. Each new message goes to progress.
+func createRelease(ctx context.Context, client *api.VendorClient, product string, rel api.NewRelease, wait time.Duration, progress io.Writer) (*api.CreatedRelease, error) {
+	deadline := time.Now().Add(wait)
+	var said string
+	for {
+		created, err := client.CreateRelease(ctx, product, rel)
+		var problem *api.ProblemError
+		if err == nil || !errors.As(err, &problem) || problem.Code != api.CodeImageImporting || wait <= 0 {
+			return created, err
+		}
+		pause := min(max(problem.RetryAfter, time.Second), time.Minute)
+		if time.Now().Add(pause).After(deadline) {
+			return nil, fmt.Errorf("gave up after waiting %s: %w", wait, err)
+		}
+		if problem.Detail != said {
+			said = problem.Detail
+			fmt.Fprintf(progress, "Waiting: %s\n", term.Clean(said))
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
 }
 
 func readNotes(stdin io.Reader, path string) ([]byte, error) {
